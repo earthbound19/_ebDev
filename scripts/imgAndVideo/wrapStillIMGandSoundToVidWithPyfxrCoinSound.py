@@ -25,7 +25,10 @@
 #    python3 /path/to/wrapStillIMGandSoundToVidWithPyfxrCoinSound.py -t png --scale hirajoshi --base-duration 400 --duration-variance 200
 
 # NOTES
-# - Includes 10 classic wind chime scales ranging from major/minor pentatonic to 
+# - Capabable of random polyphony weighted toward monotone, but that's hacked
+#   to only monotone. See the voice_count variable assingment and comments near it
+#   to change it to possibly polyphony.
+# - Includes 10 wind chime scales ranging from major/minor pentatonic to 
 #   ambient whole-tone and Japanese modal tunings.
 # - Each generated tone has very slight pitch jitter, random detune slide, and 
 #   fully functional randomized duration variance.
@@ -54,46 +57,94 @@ WIND_CHIME_SCALES = {
     "solfeggio_chakra": [417.00, 432.00, 528.00, 639.00, 741.00]       # Deep wellness frequency cluster
 }
 
-def generate_wind_chime_coin_sound(output_filename, scale_name=None, base_duration_ms=818, duration_variance_ms=140):
+import array
+...
+
+def generate_wind_chime_coin_sound(
+    output_filename,
+    scale_name=None,
+    base_duration_ms=818,
+    duration_variance_ms=140,
+    max_stagger_ms=120.0,
+    sample_rate=44100,
+):
     # Select scale
     if scale_name and scale_name in WIND_CHIME_SCALES:
         chosen_scale_name = scale_name
         frequencies = WIND_CHIME_SCALES[scale_name]
     else:
         chosen_scale_name, frequencies = random.choice(list(WIND_CHIME_SCALES.items()))
-    
-    chosen_hz = random.choice(frequencies)
-    jitter_factor = random.uniform(0.984, 1.016)
-    final_hz = chosen_hz * jitter_factor
-    mapped_base_freq = min(max((final_hz / 1000.0) * 0.9, 0.1), 0.9)
-    random_ramp = random.uniform(-0.024, 0.024)
-    
-    # Calculate actual target duration with random variance offset
-    actual_duration_ms = base_duration_ms + random.uniform(-duration_variance_ms, duration_variance_ms)
-    actual_duration_ms = max(50.0, actual_duration_ms) # Prevent negative/zero lengths
-    
-    # Scale duration into seconds for pyfxr's envelope
-    total_sec = actual_duration_ms / 1000.0
-    sustain_time = total_sec * 0.5
-    decay_time = total_sec * 0.5
 
-    sound_sfx = pyfxr.SFX(
-        base_freq=mapped_base_freq,
-        freq_limit=0.0,
-        freq_ramp=random_ramp,
-        arp_speed=0.1,
-        arp_mod=0.3
-    )
-    
-    # Apply length/duration via pyfxr's built-in envelope method
-    sound_sfx.envelope(attack=0.01, sustain=sustain_time, decay=decay_time, punch=0.0)
+    num_chimes = len(frequencies)
+    voice_counts = list(range(1, num_chimes + 1))
 
-    with wave.open(output_filename, 'w') as wav_file:
+    # Weight toward fewer chimes, heaviest on 1, tapering smoothly for larger clusters
+    voice_weights = [1.0 / (k ** 2) for k in voice_counts]
+
+    # voice_count = random.choices(voice_counts, weights=voice_weights, k=1)[0]
+    # override here because man this is weird but TO DO: I can adapt this to sound better maybe with other sounds? Uncomment previous line and comment out next one if I do that:
+    voice_count = 1
+    chosen_freqs = random.sample(frequencies, k=voice_count)
+
+    events = []
+    current_delay_ms = 0.0
+
+    for idx, hz in enumerate(chosen_freqs):
+        if idx > 0:
+            current_delay_ms += random.uniform(10.0, max(10.0, max_stagger_ms))
+
+        jitter_factor = random.uniform(0.987, 1.013)
+        final_hz = hz * jitter_factor
+        mapped_base_freq = min(max((final_hz / 1000.0) * 0.999, 0.001), 0.999)
+        random_ramp = random.uniform(-0.007, 0.007)
+
+        actual_duration_ms = base_duration_ms + random.uniform(-duration_variance_ms, duration_variance_ms)
+        actual_duration_ms = max(50.0, actual_duration_ms)  # Prevent negative/zero lengths
+
+        total_sec = actual_duration_ms / 1000.0
+        sustain_time = total_sec * 0.5
+        decay_time = total_sec * 0.5
+
+        sound_sfx = pyfxr.SFX(
+            base_freq=mapped_base_freq,
+            freq_limit=0.0,
+            freq_ramp=random_ramp,
+            arp_speed=0.05,
+            arp_mod=0.025,
+        )
+        sound_sfx.envelope(attack=0.01, sustain=sustain_time, decay=decay_time, punch=0.0)
+
+        samples = array.array("h")
+        samples.frombytes(bytes(sound_sfx))
+        events.append((current_delay_ms, samples))
+
+    total_samples = 1
+    for delay_ms, pcm in events:
+        offset = int((delay_ms / 1000.0) * sample_rate)
+        total_samples = max(total_samples, offset + len(pcm))
+
+    mix_buffer = [0] * total_samples
+    for delay_ms, pcm in events:
+        offset = int((delay_ms / 1000.0) * sample_rate)
+        for i, sample in enumerate(pcm):
+            mix_buffer[offset + i] += sample
+
+    gain = 1.0 / (1.0 + 0.25 * (voice_count - 1))
+    out_samples = array.array("h")
+    for val in mix_buffer:
+        scaled = int(val * gain)
+        if scaled > 32767:
+            scaled = 32767
+        elif scaled < -32768:
+            scaled = -32768
+        out_samples.append(scaled)
+
+    with wave.open(output_filename, "w") as wav_file:
         wav_file.setnchannels(1)
         wav_file.setsampwidth(2)
-        wav_file.setframerate(44100)
-        wav_file.writeframes(bytes(sound_sfx))
-        
+        wav_file.setframerate(sample_rate)
+        wav_file.writeframes(out_samples.tobytes())
+
     return chosen_scale_name
 
 # Parse command line arguments
