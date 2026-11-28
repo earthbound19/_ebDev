@@ -3,7 +3,7 @@
 # Produces list of images in the current directory arranged by next most similar. Compares all images in a directory. For the first image, it lists which image is most similar to it, then does the same for the second, then third image, and so on until the end of the image list. The result is a list of images where every image is followed by an image most similar to it. See NOTES for potential uses. It may end up that sort order is not strict; there may be some randomization in sorting, so that most nearly-identical images are not always clumped together, with least similar images toward the head or tail of the list. I have not re-examined this since coding it, and did not document that other than leaving that note.
 
 # DEPENDENCIES
-# `printAllIMGfileNames.sh`, GraphicsMagick, image files in a directory to work on, and bash / GNU utilities (including GNU xargs with -0/-r and getopt)
+# `printAllIMGfileNames.sh`, GraphicsMagick, image files in a directory to work on, and bash / GNU utilities (including GNU xargs with -0/-r, GNU sort with --parallel/-S, awk, cut, and getopt)
 
 # USAGE
 # Run with these parameters:
@@ -13,6 +13,14 @@
 #                         Default: 0.6. Job count is floor(nproc × fraction), min 1.
 #                         Pass -m0 for sequential.
 # - -h, --help            Show this help.
+# Environment overrides:
+# - SCALED_SUBDIR   Directory for downscaled comparison proxies (default:
+#                   _imgsGetSimilarDownscales). Point at tmpfs (e.g.
+#                   SCALED_SUBDIR=/dev/shm/imgsGetSimilarDownscales) to speed up
+#                   re-runs, since each downscale is read N-1 times during
+#                   comparison. The streaming results file ($COLS_FILE, the resume
+#                   state) is NOT redirected by this variable; it stays in the
+#                   current directory so an interrupted run can resume after reboot.
 # For example, to compare all png format images in the current directory, run:
 #    imgsGetSimilar.sh -f png
 # To compare all (supported) image formats in the current directory, run:
@@ -27,7 +35,7 @@
 # - render abstract art collections in animation by sort of most similar groups
 # - order randomly color-filled (or palette random filled) renders from e.g. colored svg images by similarity
 # - jumble up movie frames from a film scene excerpt in a perhaps wrong but similar frame order
-# - downscaled images now stored in _imgsGetSimilarDownscales/ subfolder
+# - downscaled images stored in _imgsGetSimilarDownscales/ subfolder (override via $SCALED_SUBDIR)
 # - resume capability derives its state directly from the streaming results file (comparisons__superShrunkRc6d__cols.txt): each completed pair appears there as a "metric|i|j" line, and on resume any pair whose "i|j" tail already appears in that file is filtered out via a single awk pass. No separate state file is written.
 
 
@@ -49,6 +57,16 @@ Optional:
                                 (default: 0.6). Job count is floor(nproc × fraction),
                                 min 1. Pass -m0 for sequential.
   -h, --help                    Show this help
+
+Environment:
+  SCALED_SUBDIR                 Directory for downscaled comparison proxies
+                                (default: _imgsGetSimilarDownscales). Point at
+                                tmpfs for faster re-runs. NOTE this is not available
+								on MSYS2 (Windows). tmpfs is memory-backed where
+								available. For Windows, use a RAMdrive like imdisk.
+								If you have an R:\ ramdrive, set, then run:
+								    SCALED_SUBDIR=R:/imgsGetSimilarDownscales
+									./imgsGetSimilar.sh -f png
 
 Examples:
   $PROGNAME -f png              # all pngs, default 0.6 of cores
@@ -87,10 +105,15 @@ parallel_jobs=$(awk "BEGIN {printf \"%d\", $PARALLEL_FRACTION * $total_cores}")
 [ "$parallel_jobs" -lt 1 ] && parallel_jobs=1
 echo "Using $parallel_jobs parallel job(s) (${PARALLEL_FRACTION} of ${total_cores} cores; nproc=${total_cores})"
 
-SCALED_SUBDIR="_imgsGetSimilarDownscales"
+# Downscale folder is overridable via env, e.g. SCALED_SUBDIR=/dev/shm/... to put
+# the proxies on tmpfs. Each downscale is read N-1 times during comparison, so
+# moving them off real disk removes read amplification.
+SCALED_SUBDIR="${SCALED_SUBDIR:-_imgsGetSimilarDownscales}"
 # The streaming results file. Each completed comparison appends one "metric|i|j"
-# line here; on an interrupted run this file is the resume state
+# line here; on an interrupted run this file is the resume state.
 # It is renamed to imageDifferenceRankings.txt on successful completion.
+# Kept in the current directory (NOT under $SCALED_SUBDIR) so it survives a reboot
+# when $SCALED_SUBDIR points at tmpfs.
 COLS_FILE="comparisons__superShrunkRc6d__cols.txt"
 
 if [ -f IMGlistByMostSimilar.txt ]; then echo "NOTE: information target file IMGlistByMostSimilar.txt already exists. To recreate it, rename or delete it and run this script again. Exit."; exit 1; fi
@@ -113,7 +136,7 @@ fi
 
 # OPTIONAL wipe of all leftover files from previous run; comment out the next line if you don't want or need that:
 # NOTE: With resume capability enabled, wiping these files will prevent resuming. Only uncomment if you want a fresh start.
-# rm -rf ./_imgsGetSimilarDownscales/__superShrunkRc6d__*
+# rm -rf "$SCALED_SUBDIR"/__superShrunkRc6d__*
 
 # Create subfolder for scaled images
 mkdir -p "$SCALED_SUBDIR"
@@ -126,11 +149,15 @@ numComparisonsToDo=$(( allIMGsArrLen * (allIMGsArrLen - 1) / 2 ))
 # This is very parallel (per-file, idempotent), so it runs via xargs -P.
 # Element names are passed null-delimited so filenames with spaces/quotes survive;
 # the exported do_convert function quotes them at the gm invocation.
+# do_convert loops over its arguments so each bash fork handles a chunk of files,
+# not one file, amortizing the fork cost across thousands of inputs.
 echo Generating severely shrunken image copies to run comparisons against . . .
 do_convert() {
-	local element="$1"
-	local scaled_path="$SCALED_SUBDIR/__superShrunkRc6d__$element"
-	gm convert "$element" -scale 48 "$scaled_path"
+	local element scaled_path
+	for element in "$@"; do
+		scaled_path="$SCALED_SUBDIR/__superShrunkRc6d__$element"
+		gm convert "$element" -scale 48 "$scaled_path"
+	done
 }
 export -f do_convert
 export SCALED_SUBDIR
@@ -145,8 +172,12 @@ do
 	fi
 done
 if [ ${#elements_to_convert[@]} -gt 0 ]; then
+	# Chunk the downscale work: a bash fork per chunk rather than per file.
+	# Same chunking heuristic as the comparison workers (~2 chunks per worker).
+	down_chunk=$(( ${#elements_to_convert[@]} / (parallel_jobs * 2) ))
+	[ "$down_chunk" -lt 1 ] && down_chunk=1
 	printf '%s\0' "${elements_to_convert[@]}" | \
-		xargs -0 -r -P "$parallel_jobs" -n 1 bash -c 'do_convert "$@"' _
+		xargs -0 -r -P "$parallel_jobs" -n "$down_chunk" bash -c 'do_convert "$@"' _
 fi
 
 # Ensure the streaming results file exists (empty on a fresh run, preserved on resume).
@@ -201,12 +232,12 @@ else
 	mapfile -t remaining_pairs < <(generate_pairs)
 fi
 
-num_remaining=${#remaining_pairs[@]}
-skipped_count=$(( numComparisonsToDo - num_remaining ))
+num_to_do=${#remaining_pairs[@]}
+skipped_count=$(( numComparisonsToDo - num_to_do ))
 if [ "$skipped_count" -gt 0 ]; then
 	echo "Resumed: skipped $skipped_count already-completed comparisons."
 fi
-echo "Performed $num_remaining new comparisons to go."
+echo "$skipped_count already-completed comparison(s) skipped; $num_to_do new comparison(s) to perform."
 
 # === RUN PAIR COMPARISONS IN PARALLEL ===
 # Each worker receives a chunk of "i|j" items, runs gm compare on each, and emits
@@ -243,72 +274,78 @@ compare_worker() {
 export -f compare_worker
 export SCALED_SUBDIR
 
-if [ "$num_remaining" -gt 0 ]; then
+if [ "$num_to_do" -gt 0 ]; then
 	# Chunk size: aim for ~2 chunks per worker so work load-balances while
 	# amortizing the per-chunk bash fork; floor at 1 for small workloads.
-	chunk_size=$(( num_remaining / (parallel_jobs * 2) ))
+	chunk_size=$(( num_to_do / (parallel_jobs * 2) ))
 	[ "$chunk_size" -lt 1 ] && chunk_size=1
+	# Measure the results file length before launch so we can (a) compute how many
+	# comparisons actually landed (resume-safe: the file already has rows on resume),
+	# and (b) drive the periodic progress report.
+	lines_before=$(wc -l < "$COLS_FILE")
 	printf '%s\0' "${remaining_pairs[@]}" | \
-		xargs -0 -r -P "$parallel_jobs" -n "$chunk_size" bash -c 'compare_worker "$@"' _ >> "$COLS_FILE"
+		xargs -0 -r -P "$parallel_jobs" -n "$chunk_size" bash -c 'compare_worker "$@"' _ >> "$COLS_FILE" &
+	xargs_pid=$!
+	# Periodic progress: poll the results file every 2s and report the completed
+	# count. Progress goes to stderr so it doesn't pollute the results file, which
+	# the pipeline's stdout is redirected to. (There is no cheap cross-process
+	# atomic counter with xargs children, so polling the append target is the
+	# simplest robust approach.)
+	while kill -0 "$xargs_pid" 2>/dev/null; do
+		sleep 2
+		done_now=$(( $(wc -l < "$COLS_FILE") - lines_before ))
+		echo "progress: $done_now/$num_to_do comparisons done" >&2
+	done
+	wait "$xargs_pid"
+	lines_after=$(wc -l < "$COLS_FILE")
+	num_performed=$(( lines_after - lines_before ))
+	# num_performed reflects lines actually appended (safer than num_to_do if a
+	# worker was killed mid-chunk), so the past-tense message stays accurate even on
+	# partial failure.
+	echo "Performed $num_performed new comparisons."
 fi
 
-# Normalize line endings on the streamed results file. Workers already strip CR and
-# emit LF via printf, so this is defensive; it protects against any platform-specific
-# gm output that somehow leaked a CR through the string-parse step.
-# (Historical note: the earlier col1/col2 + paste approach required this because gm
-# occasionally emitted windows-style line endings that printf commands did not; in the
-# streaming implementation the worker parses in-process and normalizes, but we keep
-# dos2unix as a safety belt.)
-dos2unix "$COLS_FILE"
-# NOTE: The historical post-hoc sed filter that rewrote "Total: N ...|i|j" lines into
-# "N|i|j" has been removed: the worker now emits the normalized "metric|i|j" form
-# directly, so no such rewrite is needed. The downstream sort still assumes the
-# "numeric|nameA|nameB" format, which the worker guarantees. An empty-metric line
-# ("|i|j") is preserved and sorted as zero, matching the original behavior on error.
+# NOTE: A post-hoc dos2unix on $COLS_FILE was removed: workers strip
+# CR and emit LF via printf, so lines are already clean. If a platform-specific gm
+# ever leaks CR through the in-process parse, re-enable with:  dos2unix "$COLS_FILE"
+# (Historical note: an earlier col1/col2 + paste approach required dos2unix because
+# gm occasionally emitted windows-style line endings that printf commands did not. in
+# a new streaming implementation the worker parses in-process and normalizes.)
 
-# UNCOMMENT ONLY ONE of the below sort lines; the columns are comparasion float (lower is closer image is least different), file name pair A, file name pair B:
+# Sort the comparison list. The columns are comparison float (lower is closer / image
+# is least different), file name pair A, file name pair B.
+# UNCOMMENT ONLY ONE of the SORT_ARGS lines below:
 # DEFAULT: sort by first column, lowest value first:
-sort -n -b -t\| -k1						"$COLS_FILE" > tmp_fx49V6cdmuFp.txt
+SORT_ARGS=(-n -b -t'|' -k1)
 # Sort by third column reversed, then first column:
-# sort -n -b -t\| -k3r -k1				"$COLS_FILE" > tmp_fx49V6cdmuFp.txt
+# SORT_ARGS=(-n -b -t'|' -k3r -k1)
 # etc:
-# sort -n -b -t\| -k2r -k1r -k3			"$COLS_FILE" > tmp_fx49V6cdmuFp.txt
-# sort -n -b -t\| -k1r -k2				"$COLS_FILE" > tmp_fx49V6cdmuFp.txt
-# sort -n -b -t\| -k3r -k1				"$COLS_FILE" > tmp_fx49V6cdmuFp.txt
+# SORT_ARGS=(-n -b -t'|' -k2r -k1r -k3)
+# SORT_ARGS=(-n -b -t'|' -k1r -k2)
+# SORT_ARGS=(-n -b -t'|' -k3r -k1)
 
-# Strip the numeric column so we can work up a file list of said ordering for animation:
-sed -i 's/[^|]*|\(.*\)/\1/g' tmp_fx49V6cdmuFp.txt
-# In which my utter frustration at windows newline-related bugs strikes again; re: https://stackoverflow.com/questions/3134791/how-do-i-remove-newlines-from-a-text-file
-dos2unix tmp_fx49V6cdmuFp.txt
-# Strip all newlines so that the following sed operation that removes all but the 1st appearance of a match will work over every appearance of a match in the entire file (since they are all on one line, where otherwise the replace would only work on every individual line where the match is found):
-tr '\n' '|' < tmp_fx49V6cdmuFp.txt > comparisons__superShrunkRc6d__cols_sorted.txt
-
-echo -------------------
-count=0
-for x in ${allIMGs[@]}
-do
-	echo replacing all but first appearance of file name $x in result file . . .
-	# Delete all but first occurance of a word e.g. 'pattern' from a line; the way it works is: change the first 1 (in the following command) to a 2 to remove everything but the 2nd occurances of 'pattern', or 4 to remove everything but the 4th occurance of the pattern, or 1 to remove all but the first etc., the next example code line re; https://Unix.stackexchange.com/a/18324/110338 :
-	# sed -e 's/pattern/_&/1' -e 's/\([^_]\)pattern//g' -e 's/_\(pattern\)/\1/' tstpattern.txt
-	# ALSO NOTE that the & is a reference to the matched pattern, meaning the matched pattern will be substituted for & in the output.
-	# sed -e 's/pattern/_&/1' -e 's/\([^_]\)pattern//g' -e 's/_\(pattern\)/\1/' tstpattern.txt
-	sed -i -e "s/$x/_&/1" -e "s/\([^_]\)$x//g" -e "s/_\($x\)/\1/" comparisons__superShrunkRc6d__cols_sorted.txt
-done
-dos2unix comparisons__superShrunkRc6d__cols_sorted.txt
-# replace | with newlines to prep for final frame list for e.g. ffmpeg to use:
-tr '|' '\n' < comparisons__superShrunkRc6d__cols_sorted.txt > IMGlistByMostSimilar.txt
-rm comparisons__superShrunkRc6d__cols_sorted.txt
-# That's ready after this tweak for file list format ffmpeg needs:
-sed -i "s/^\(.*\)/file '\1'/g" IMGlistByMostSimilar.txt
-dos2unix IMGlistByMostSimilar.txt
+# Combined pipeline: sort > strip numeric column > split the two filenames per line
+# > keep only the first appearance of each filename > format each line for ffmpeg's
+# concat file syntax. The single-pass form below keeps the first occurrence of each exact
+# line. Sort flags --parallel and -S speed the sort on large inputs; -S 25% caps the sort
+# buffer at 25% of RAM, and --parallel uses the same worker count as the comparison
+# stage.
+sort --parallel="$parallel_jobs" -S 25% "${SORT_ARGS[@]}" "$COLS_FILE" \
+	| cut -d'|' -f2- \
+	| tr '|' '\n' \
+	| awk '!seen[$0]++' \
+	| sed "s/^/file '/; s/\$/'/" \
+	> IMGlistByMostSimilar.txt
 
 # Rename comparison results list that has numeric image similarity rankings, and keep it around (don't delete it), so we can make further use of it via other scripts:
 mv "$COLS_FILE" imageDifferenceRankings.txt
 
 # Delete the other temp files
-# (No state file, no shard files, and no on-disk pair list — the streamed results file
-# was renamed above, and pair generation/resume filtering were done in memory.)
-rm -f tmp_fx49V6cdmuFp.txt
+# (No state file, no shard files, no on-disk pair list, and no sort/tr/sed
+# intermediates — the streamed results file was renamed above, pair generation and
+# resume filtering were done in memory, and the historical tmp_fx49V6cdmuFp.txt /
+# comparisons__superShrunkRc6d__cols_sorted.txt / per-filename sed -i intermediates
+# were all folded into the single-pass pipeline above.)
 
 echo ~-~-~-~-~-~-~-~-~-~-~-~-~-~-~-~-~-
-echo "FINIS! You may discard the downsized image comparison folder _imgsGetSimilarDownscales. Results are in IMGlistByMostSimilar.txt and imageDifferenceRankings.txt. The former is a list sorted by nearest most similar image. The latter is a list of all image comparison values. NOTE: A value approaching (or actually at!) zero (0) in the list means the compared images are near identical or are identical. A value approaching 1 (or at 1!) means they are nearly totally different (or actually opposite!) Scripts which may process these result lists: mkNumberedCopiesFromFileList.sh, ffmpegCrossfadeIMGsToVideoFromFileList.sh, ffmpegAnimFromFileList.sh, and maybe others."
+echo "FINIS! You may discard the downsized image comparison folder ${SCALED_SUBDIR} (default _imgsGetSimilarDownscales; use SCALED_SUBDIR=/dev/shm/... to put proxies on tmpfs). Results are in IMGlistByMostSimilar.txt and imageDifferenceRankings.txt. The former is a list sorted by nearest most similar image. The latter is a list of all image comparison values. NOTE: A value approaching (or actually at!) zero (0) in the list means the compared images are near identical or are identical. A value approaching 1 (or at 1!) means they are nearly totally different (or actually opposite!) Scripts which may process these result lists: mkNumberedCopiesFromFileList.sh, ffmpegCrossfadeIMGsToVideoFromFileList.sh, ffmpegAnimFromFileList.sh, and maybe others."
