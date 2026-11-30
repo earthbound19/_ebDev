@@ -3,13 +3,13 @@
 
 # USAGE
 # - Create an ArtRage painting with the macro record option set (File menu > Record Script...), and stop the script recording and save the result to a new file (`.arscript` extension).
+# - In the folder with the .arscript file, create a subfolder named anim_frames
 # - Use this script with that script, this way: run via python and pass one parameter, which is the ArtRage script file, e.g.:
 #    python /path/to_this_script/artRage2imgs.py inputArtRageScriptFile.arscript
 # - This script will create a new animation save frames script named <original_file_basename>__artRage_render_<six_random_characters>.arscript. Create a subfolder named anim_frames in the same directory as that script, and then play back that new animation save frames script in ArtRage (File menu > Play Script...). It will save a new animation frame image for every brush stroke in the script.
 # - You may then string those images together in an animation e.g. with ffmpegAnim.sh, or do whatever else you might want to do with the animation frames.
 # NOTES
 # - ArtRage will incrementally auto-number images if it encounters a file name conflict involving a four-digit number! Resultantly, this script is complete without having to manually code incremented numbers, by hard-coding the output file name to be 0000.png.
-# - There must be a folder named anim_frames in the path in which this script runs for ArtRage to successfully save animation frames when it plays back the script.
 # - To create images smaller than the original painting, when you play back the script untick the option to use original size (and then set the smaller size, e.g. 50% or screen size (if you use screen size, be careful to keep the W/H aspect ratio correct).
 # WISH LIST
 # Option to save a new animation frame after every sub-brush stroke (strokes are composed of multiple shorter strokes, logically, in a script), if that's even possible.
