@@ -45,22 +45,100 @@ if [ "$1" ]; then includeTerminalUnfriendlyCharacters="True"; fi
 
 howManyBaseDirectories=$(shuf -i 2-5 -n 1)
 subfolderDepth=3
-lengthRangeOfNames='3-8'
-# Note that even if you give it 0 for the low range, it will still make at least 1 (limitation of how I'm using 'seq') :
 rangeOfRNDfilesPerFolder='1-4'
 fileTypesToMake='png tif cgp hexplt mp4 avi JPG MP4 MOV CR2'
 rndSTR=''
 
-# ALTERS the global variable rndSTR:
+# Relative character weights (any non-negative numbers; normalized automatically)
+WEIGHT_SPACE=50          # literal ' '
+WEIGHT_ASCII_ROMAN=135    # plain A-Z and a-z
+WEIGHT_EXT_ROMAN=12      # extended Roman / diacritic letters
+WEIGHT_ASCII_DRAW=20     # custom ASCII draw pool (digits, punctuation, etc.)
+WEIGHT_TROUBLE=35        # troublemakers (when includeTerminalUnfriendlyCharacters == "True")
+
+# ALTERS the global variable rndSTR; requires a positional switch $1 which is a length range of characters to make e.g. '6-18' or 14-23:
 set_rndSTR () {
-    rndLen=$(shuf -i $lengthRangeOfNames -n 1)
-    if [ "$includeTerminalUnfriendlyCharacters" == "True" ]
-    then
-        rndSTR=$(cat /dev/urandom | tr -dc "a-km-z2-9'@=~!#$%^&()+[{]};.,-" | fold -w $rndLen | head -n 1)
-    else
-        rndSTR=$(cat /dev/urandom | tr -dc "a-km-z2-9" | fold -w $rndLen | head -n 1)
-    fi
+	local len="${rndLen:-}"
+	if [ -z "$len" ] || [ "$len" -le 0 ] 2>/dev/null; then
+		len=$(shuf -i $1 -n 1)
+	fi
+
+	local tmp_out
+	tmp_out=$(mktemp) || return 1
+
+	perl - "$len" "${includeTerminalUnfriendlyCharacters:-False}" "$tmp_out" \
+		"${WEIGHT_SPACE:-20}" "${WEIGHT_ASCII_ROMAN:-25}" "${WEIGHT_EXT_ROMAN:-25}" \
+		"${WEIGHT_ASCII_DRAW:-15}" "${WEIGHT_TROUBLE:-40}" <<'PERL'
+use strict;
+use warnings;
+use Encode qw(decode encode);
+
+my ($len, $include_trouble, $out_path, $w_space, $w_ascii_roman, $w_ext_roman, $w_ascii_draw, $w_trouble) = @ARGV;
+$len = 1 if !defined($len) || $len !~ /\A\d+\z/ || $len < 1;
+
+open my $fh, "<:raw", "/dev/urandom" or die "Cannot open /dev/urandom: $!";
+my $buf;
+read($fh, $buf, 4) == 4 or die "Short read from /dev/urandom";
+close $fh;
+srand(unpack("L", $buf));
+
+# 1) Plain ASCII Roman letters
+my @ascii_roman = split //, q{abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ};
+
+# 2) Extended Roman / diacritic letters
+my $ext_roman_raw = encode("UTF-8",
+	"\x{00E0}\x{00E1}\x{00E2}\x{00E3}\x{00E4}\x{00E5}\x{00E6}\x{00E7}\x{00E8}\x{00E9}\x{00EA}\x{00EB}\x{00EC}\x{00ED}\x{00EE}\x{00EF}\x{00F0}\x{00F1}\x{00F2}\x{00F3}\x{00F4}\x{00F5}\x{00F6}\x{00F8}\x{00F9}\x{00FA}\x{00FB}\x{00FC}\x{00FD}\x{00FE}\x{00FF}"
+	. "\x{00C0}\x{00C1}\x{00C2}\x{00C3}\x{00C4}\x{00C5}\x{00C6}\x{00C7}\x{00C8}\x{00C9}\x{00CA}\x{00CB}\x{00CC}\x{00CD}\x{00CE}\x{00CF}\x{00D0}\x{00D1}\x{00D2}\x{00D3}\x{00D4}\x{00D5}\x{00D6}\x{00D8}\x{00D9}\x{00DA}\x{00DB}\x{00DC}\x{00DD}\x{00DE}"
+);
+my @ext_roman = split //, decode("UTF-8", $ext_roman_raw);
+
+# 3) Custom ASCII draw pool
+my @ascii_draw = split //, q{0123456789_-+=.,@#%^&*~};
+
+# 4) Troublemaker pool (no '/' so single-segment names don't split into missing subdirs)
+my $trouble_raw = q{$`\!*?[]{}|&;<>():"} . "\x27" . q{\\}
+	. "\x01\x07\x09\x0B\x1B\x7F"
+	. encode("UTF-8", "\x{00A0}\x{2003}\x{200B}\x{FEFF}");
+my @trouble = split //, decode("UTF-8", $trouble_raw);
+
+my @buckets;
+push @buckets, [0 + $w_space,       sub { " " }]                               if defined $w_space       && $w_space > 0;
+push @buckets, [0 + $w_ascii_roman, sub { $ascii_roman[int(rand(@ascii_roman))] }] if defined $w_ascii_roman && $w_ascii_roman > 0;
+push @buckets, [0 + $w_ext_roman,   sub { $ext_roman[int(rand(@ext_roman))] }]     if defined $w_ext_roman   && $w_ext_roman > 0;
+push @buckets, [0 + $w_ascii_draw,  sub { $ascii_draw[int(rand(@ascii_draw))] }]   if defined $w_ascii_draw  && $w_ascii_draw > 0;
+if ($include_trouble eq "True" && defined $w_trouble && $w_trouble > 0) {
+	push @buckets, [0 + $w_trouble,   sub { $trouble[int(rand(@trouble))] }];
 }
+
+if (!@buckets) {
+	@buckets = ([1, sub { $ascii_roman[int(rand(@ascii_roman))] }]);
+}
+
+my $total_weight = 0;
+$total_weight += $_->[0] for @buckets;
+
+my $out = "";
+for (1 .. $len) {
+	my $pick = rand($total_weight);
+	my $acc = 0;
+	for my $b (@buckets) {
+		$acc += $b->[0];
+		if ($pick < $acc) {
+			$out .= $b->[1]->();
+			last;
+		}
+	}
+}
+
+open my $ofh, ">:raw", $out_path or die "Cannot write $out_path: $!";
+print $ofh encode("UTF-8", $out);
+close $ofh;
+PERL
+
+	rndSTR=$(<"$tmp_out")
+	rm -f "$tmp_out"
+}
+
 
 # Create file with random timestamp between 1 hour and 1 week ago
 create_file_with_random_date() {
@@ -78,6 +156,8 @@ create_file_with_random_date() {
     fi
     
     # Create file with that timestamp
+	# TO DO: fix that this fails many times:
+	# On Windows/MSYS2, date -d or date --date can fail or return an empty string (or target_date can end up empty), and passing an empty "" or bad string to touch -t causes touch to fail with No such file or directory (especially when combined with tricky filenames on MSYS2). Also note that on MSYS2/Windows, touch -t doesn't always set timestamps the way GNU touch does on Linux, and touch "$file" alone is much safer when you just need the test file to exist.1.Check What $target_date Actually Contains:1 min.Temporarily remove 2>/dev/null or print "$target_date" right before touch -t to see if $target_date is empty or invalid.Verification: You see a non-empty timestamp like 202612030115.42 (or you catch that $target_date is empty when date fails).2.Guard Against an Empty $target_date:1 min.Only pass -t "$target_date" when [ -n "$target_date" ]; otherwise fall back directly to touch "$file".Verification: touch no longer receives an empty -t "" argument when date returns nothing.3.Simplify to touch "$file" If Timestamps Aren't Needed:1 min.If your ftun.sh and renameByMetadata.sh tests only care that the files exist (and not their mtime), replace the touch -t block in create_file_with_random_date with touch "$file".Verification: Re-running makeRNDtestFilesTree.sh creates the files without touch: cannot touch ...: No such file or directory errors.
     touch -t "$target_date" "$file" 2>/dev/null
     
     # Fallback: just create with current time if touch -t fails
@@ -101,10 +181,8 @@ declare -a all_directories=()
 # make new test files subdir tree:
 for i in $(seq 1 $howManyBaseDirectories)
 do
-    set_rndSTR
+    set_rndSTR 7-19
     subDirName="$rndSTR"
-    set_rndSTR
-    subDirName="$subDirName""$rndSTR"
     mkdir -p "$subDirName"
     all_directories+=("$subDirName")
 done
@@ -117,10 +195,8 @@ do
     # Make randomly named subdirectories in those:
     for directoryName in ${subsetOfDirectories[@]}
     do
-        set_rndSTR
+        set_rndSTR 7-12
         subDirName="$rndSTR"
-        set_rndSTR
-        subDirName="$subDirName""$rndSTR"
         mkdir -p "$directoryName/$subDirName"
         all_directories+=("$directoryName/$subDirName")
     done
@@ -133,25 +209,14 @@ do
     howManyFilesToCreate=$(shuf -i $rangeOfRNDfilesPerFolder -n 1)
     for i in $(seq 0 $howManyFilesToCreate)
     do
-        # construct random file base name which may include a number of spaces or underscores
-        set_rndSTR
+        set_rndSTR 7-19
         constructedFileName="$rndSTR"
-        numSpacesOrUnderscoresInFiles=$(shuf -i 0-3 -n 1)
-        # randomly choose a space or underscore inter-word character, or no character
-        spaceOrNot=$(shuf -i 0-1 -n 1)
-        spaceChar=
-        if [ $spaceOrNot == 1 ]
-        then
-            spaceChar=$(cat /dev/urandom | tr -dc "_ " | fold -w 1 | head -n 1)
-        fi
-        for j in $(seq 0 $numSpacesOrUnderscoresInFiles)
-        do
-            set_rndSTR
-            constructedFileName="$constructedFileName""$spaceChar""$rndSTR"
-        done
         # make files of multiple types with that same base name
         for fileType in ${fileTypesToMake[@]}
         do
+		case "$constructedFileName" in
+			*/*) printf 'DEBUG SLASH IN constructedFileName: [%s]\n' "$constructedFileName" >&2 ;;
+		esac
             create_file_with_random_date "$directory/$constructedFileName.$fileType"
         done
     done
