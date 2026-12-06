@@ -48,7 +48,7 @@ function print_halp {
 	echo ""
 	echo "Options:"
 	echo "  -r, --recurse          Process subdirectories recursively"
-	echo "  -sNUM, --start-number=NUM  Start numbering at NUM (default: 0)"
+	echo "  -sNUM, --start-number=NUM  Start numbering at NUM (default: 1)"
 	echo "  -o, --oldest-file-first   Sort by oldest file first (ascending timestamp)"
 	echo "  -n, --newest-file-first   Sort by newest file first (descending timestamp)"
 	echo "  -dNUM, --digits-to-pad-to=NUM  Pad numbers to NUM digits"
@@ -111,7 +111,7 @@ while true; do
     -s | --start-number ) startCountingFrom=$2; shift; shift ;;
     -o | --oldest-file-first ) sort_by_oldest_first=true; shift ;;
     -n | --newest-file-first ) sort_by_newest_first=true; shift ;;
-    -d | --digits-to-pad-to ) digitsToPadTo=$2; shift; shift ;;
+	-d | --digits-to-pad-to ) digitsToPadTo=$2; user_digits_to_pad_to=true; shift; shift ;;
     -p | --prefix-string ) prefixString=$2; shift; shift ;;
     -x | --postfix-string ) postfixString=$2; shift; shift ;;
    -- ) shift; break ;;
@@ -243,6 +243,9 @@ do
 	done
 	
 	fileRenumberingCounter=$startCountingFrom
+	if [ -z "$user_digits_to_pad_to" ]; then
+		unset digitsToPadTo
+	fi
 	popd &>/dev/null
 done
 
