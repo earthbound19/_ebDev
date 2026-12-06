@@ -72,8 +72,8 @@ PROGNAME=$(basename $0)
 # Pre-scan validation for options that require values
 # This catches cases where user does: -x value (space) instead of -xvalue
 requires_arg_options=("-x" "-p" "-d" "-s")
-i=0
-while [ $i -lt $# ]; do
+i=1
+while [ $i -le $# ]; do
     arg="${!i}"
     for opt in "${requires_arg_options[@]}"; do
         if [ "$arg" = "$opt" ]; then
@@ -184,8 +184,8 @@ do
 		# Newest first: sort by timestamp descending
 		filesArray=( $(find . -maxdepth 1 -type f -iname "*.$fileTypeToRenumber" -printf "%T@ %Tc %p\n" | sort -n -r | sed 's/.* \.\///g') )
 	else
-		# Default: alphabetical by filename (find's default order)
-		filesArray=( $(find . -maxdepth 1 -type f -iname "*.$fileTypeToRenumber" -printf "%P\n" | sort -n | sed 's/.* \.\///g') )
+		# Default: alphabetical by filename (NUL-delimited to handle spaces)
+		readarray -d '' -t filesArray < <(find . -maxdepth 1 -type f -iname "*.$fileTypeToRenumber" -printf "%P\0" | sort -z)
 	fi
 	
 	# Skip if no files found
@@ -204,6 +204,7 @@ do
 	
 	# FIRST PASS: Build rename map and check for collisions before any renaming
 	declare -A rename_map
+	declare -A seen_targets
 	declare -a collisions
 	temp_counter=$startCountingFrom
 	
@@ -214,8 +215,14 @@ do
 		
 		# Store mapping for later use
 		rename_map["$filename"]="$renameTarget"
+
+		# Flag if another source file already claims this same target name
+		if [ -n "${seen_targets[$renameTarget]}" ]; then
+			collisions+=("Multiple files would target '$renameTarget' (including '$filename')")
+		fi
+		seen_targets["$renameTarget"]=1
 		
-		# Check for collision if target exists and is different from source
+		# Flag if target already exists and isn't this file's own no-op rename
 		if [ -e "$renameTarget" ] && [ "$filename" != "$renameTarget" ]; then
 			collisions+=("File '$filename' would overwrite existing file '$renameTarget'")
 		fi
@@ -231,28 +238,32 @@ do
 		exit 2
 	fi
 	
-	# SECOND PASS: No collisions found, proceed with actual renaming
+	# SECOND PASS: No collisions found, proceed with actual renaming.
+	# Since every rename target is provably free (collision check above),
+	# we can rename directly with no staging/temp names.
 	fileRenumberingCounter=$startCountingFrom
 	for filename in "${filesArray[@]}"; do
 		countString=$(printf "%0""$digitsToPadTo""d\n" $fileRenumberingCounter)
 		fileRenumberingCounter=$((fileRenumberingCounter + 1))
 		renameTarget="$prefixString""$countString""$postfixString".$fileTypeToRenumber
 		
-		echo "renaming $filename to $renameTarget . ."
-		mv "$filename" "$renameTarget"
+		if [ "$filename" != "$renameTarget" ]; then
+			echo "renaming $filename to $renameTarget . ."
+			mv "$filename" "$renameTarget"
+		fi
 	done
 	
 	fileRenumberingCounter=$startCountingFrom
-	if [ -z "$user_digits_to_pad_to" ]; then
-		unset digitsToPadTo
-	fi
+    if [ -z "$user_digits_to_pad_to" ]; then
+        unset digitsToPadTo
+    fi
 	popd &>/dev/null
 done
 
 echo "Done."
 
 # DEVELOPMENT HISTORY
-# 2026-03-27 Added -n/--newest-file-first option with mutual exclusivity with -o. Added pre-scan validation for options requiring values (space detection). Added collision detection to prevent data loss via overwrites
+# 2026-03-27 Added -n/--newest-file-first option with mutual exclusivity with -o. Added pre-scan validation for options requiring values (space detection). Added collision detection to prevent data loss via overwrites. Removed staging; refuse any rename onto an existing different filename.
 # 2022/10/25 refactored to use getopt to admit many options, adding option to specify how many digits to pad numbers to, and simulataneous (not alternate) option for start count number.
 # 2022-10-09 added numeric option for parameter $2 that will set the start number for numbering
 # (Also added paramter 3 (to sort by oldest date file first) on or after that 2022-07-25 log)

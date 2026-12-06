@@ -32,10 +32,11 @@ SCRIPT="renumberFiles.sh"
 TEST_RUN_ID=$(date +%s)_$$
 TEST_BASE="/tmp/renumber_test_${TEST_RUN_ID}"
 
-# Test subdirectories
+# Test subdirectories. SUBDIR1 and SUBDIR2 live INSIDE CURRENT_DIR so that
+# `-r` invoked from CURRENT_DIR will traverse them.
 CURRENT_DIR="$TEST_BASE/current"
-SUBDIR1="$TEST_BASE/subdir1"
-SUBDIR2="$TEST_BASE/subdir2"
+SUBDIR1="$CURRENT_DIR/subdir1"
+SUBDIR2="$CURRENT_DIR/subdir2"
 EMPTY_DIR="$TEST_BASE/empty_dir"
 
 # Track created files for cleanup
@@ -185,12 +186,15 @@ create_test_file() {
     return 0
 }
 
-# Clean up files from current test
+# Clean up files from current test (including renamed files across test dirs).
+# Note: this deletes files only; the directory skeleton created by
+# setup_test_environment persists across tests.
 cleanup_test_files() {
     for file in "${CREATED_FILES[@]}"; do
         rm -f "$file" 2>/dev/null
     done
     CREATED_FILES=()
+    find "$TEST_BASE" -type f -delete 2>/dev/null
 }
 
 # =============================================================================
@@ -291,44 +295,76 @@ test_option_parsing_validation() {
 }
 
 test_sort_order() {
-    local test_name="Sort order verification"
+    local test_name="Sort order verification (alphabetical, -o, -n)"
     print_test "$test_name"
     
     local function_failed=0
     
-    # Create files with specific names for alphabetical test
-    cleanup_test_files
-    create_test_file "$CURRENT_DIR/apple.png" || return 1
-    create_test_file "$CURRENT_DIR/banana.png" || return 1
-    create_test_file "$CURRENT_DIR/zebra.png" || return 1
+    # Helper to create 3 files with known content and timestamps
+    setup_sort_files() {
+        cleanup_test_files
+        printf "middle_name_oldest" > "$CURRENT_DIR/middle.png"
+        printf "zebra_name_middle"  > "$CURRENT_DIR/zebra.png"
+        printf "apple_name_newest"  > "$CURRENT_DIR/apple.png"
+
+        touch -t 202401010100 "$CURRENT_DIR/middle.png" # oldest
+        touch -t 202401010200 "$CURRENT_DIR/zebra.png"  # middle
+        touch -t 202401010300 "$CURRENT_DIR/apple.png"  # newest
+    }
     
+    # Test 1: Default alphabetical (apple -> 1, middle -> 2, zebra -> 3)
+    setup_sort_files
     print_detail "Testing: Default alphabetical sort"
-    
     safe_pushd "$CURRENT_DIR" || return 1
-    local output=$("$SCRIPT" -e png 2>&1)
+    "$SCRIPT" -e png >/dev/null 2>&1
     local exit_code=$?
     safe_popd
     
-    if [ $exit_code -eq 0 ]; then
-        # Check order: apple should be first, banana second, zebra third
-        if verify_file_exists "$CURRENT_DIR/00.png" && \
-           verify_file_exists "$CURRENT_DIR/01.png" && \
-           verify_file_exists "$CURRENT_DIR/02.png"; then
-            print_pass "Alphabetical sort produced correct files"
-        else
-            print_fail "Alphabetical sort produced unexpected filenames"
-            function_failed=1
-        fi
+    if [ $exit_code -eq 0 ] && \
+       [ "$(cat "$CURRENT_DIR/1.png" 2>/dev/null)" = "apple_name_newest" ] && \
+       [ "$(cat "$CURRENT_DIR/2.png" 2>/dev/null)" = "middle_name_oldest" ] && \
+       [ "$(cat "$CURRENT_DIR/3.png" 2>/dev/null)" = "zebra_name_middle" ]; then
+        print_pass "Alphabetical sort order verified"
     else
-        print_fail "Default sort failed (exit $exit_code)"
+        print_fail "Alphabetical sort order incorrect"
         function_failed=1
     fi
     
-    # Cleanup
-    rm -f "$CURRENT_DIR"/*.png 2>/dev/null
+    # Test 2: Oldest first (-o) (middle -> 1, zebra -> 2, apple -> 3)
+    setup_sort_files
+    print_detail "Testing: Oldest first (-o)"
+    safe_pushd "$CURRENT_DIR" || return 1
+    "$SCRIPT" -e png -o >/dev/null 2>&1
+    exit_code=$?
+    safe_popd
     
-    print_detail "Note: Full timestamp-based sort testing requires careful timing"
-    print_detail "      -o and -n options are assumed functional based on implementation"
+    if [ $exit_code -eq 0 ] && \
+       [ "$(cat "$CURRENT_DIR/1.png" 2>/dev/null)" = "middle_name_oldest" ] && \
+       [ "$(cat "$CURRENT_DIR/2.png" 2>/dev/null)" = "zebra_name_middle" ] && \
+       [ "$(cat "$CURRENT_DIR/3.png" 2>/dev/null)" = "apple_name_newest" ]; then
+        print_pass "Oldest-first (-o) sort order verified"
+    else
+        print_fail "Oldest-first (-o) sort order incorrect"
+        function_failed=1
+    fi
+    
+    # Test 3: Newest first (-n) (apple -> 1, zebra -> 2, middle -> 3)
+    setup_sort_files
+    print_detail "Testing: Newest first (-n)"
+    safe_pushd "$CURRENT_DIR" || return 1
+    "$SCRIPT" -e png -n >/dev/null 2>&1
+    exit_code=$?
+    safe_popd
+    
+    if [ $exit_code -eq 0 ] && \
+       [ "$(cat "$CURRENT_DIR/1.png" 2>/dev/null)" = "apple_name_newest" ] && \
+       [ "$(cat "$CURRENT_DIR/2.png" 2>/dev/null)" = "zebra_name_middle" ] && \
+       [ "$(cat "$CURRENT_DIR/3.png" 2>/dev/null)" = "middle_name_oldest" ]; then
+        print_pass "Newest-first (-n) sort order verified"
+    else
+        print_fail "Newest-first (-n) sort order incorrect"
+        function_failed=1
+    fi
     
     if [ $function_failed -eq 0 ]; then
         ((TEST_FUNCTIONS_PASSED++))
@@ -346,15 +382,16 @@ test_collision_detection() {
     
     local function_failed=0
     
-    # Test 1: Numeric-only filename collision risk
+	# Test 1: Numeric-only filename collision risk
     cleanup_test_files
     create_test_file "$CURRENT_DIR/003.png" || return 1
-    create_test_file "$CURRENT_DIR/file.png" || return 1
+    create_test_file "$CURRENT_DIR/a.png" || return 1
+    create_test_file "$CURRENT_DIR/b.png" || return 1
     
     print_detail "Testing: Numeric-only filename collision detection"
     
     safe_pushd "$CURRENT_DIR" || return 1
-    local output=$("$SCRIPT" -e png 2>&1)
+    local output=$("$SCRIPT" -e png -d3 -s2 2>&1)
     local exit_code=$?
     safe_popd
     
@@ -367,7 +404,6 @@ test_collision_detection() {
     
     # Test 2: Clean directory (no collisions)
     cleanup_test_files
-    rm -f "$CURRENT_DIR"/*.png 2>/dev/null
     create_test_file "$CURRENT_DIR/clean1.png" || return 1
     create_test_file "$CURRENT_DIR/clean2.png" || return 1
     
@@ -401,14 +437,13 @@ test_numbering_and_padding() {
     
     local function_failed=0
     
-    # Test 1: Default numbering (0-based)
+    # Test 1: Default numbering (1-based, auto-padded to digit width of file count)
     cleanup_test_files
-    rm -f "$CURRENT_DIR"/*.png 2>/dev/null
     for i in {1..5}; do
         create_test_file "$CURRENT_DIR/file$i.png" || return 1
     done
     
-    print_detail "Testing: Default numbering (0-based)"
+    print_detail "Testing: Default numbering (1-based, single digit for <10 files)"
     
     safe_pushd "$CURRENT_DIR" || return 1
     local output=$("$SCRIPT" -e png 2>&1)
@@ -416,12 +451,13 @@ test_numbering_and_padding() {
     safe_popd
     
     if [ $exit_code -eq 0 ]; then
-        if verify_file_exists "$CURRENT_DIR/00.png" && \
-           verify_file_exists "$CURRENT_DIR/01.png" && \
-           verify_file_exists "$CURRENT_DIR/02.png" && \
-           verify_file_exists "$CURRENT_DIR/03.png" && \
-           verify_file_exists "$CURRENT_DIR/04.png"; then
-            print_pass "Default numbering correct (00-04)"
+        if verify_file_exists "$CURRENT_DIR/1.png" && \
+           verify_file_exists "$CURRENT_DIR/2.png" && \
+           verify_file_exists "$CURRENT_DIR/3.png" && \
+           verify_file_exists "$CURRENT_DIR/4.png" && \
+           verify_file_exists "$CURRENT_DIR/5.png" && \
+           verify_file_not_exists "$CURRENT_DIR/0.png"; then
+            print_pass "Default numbering correct (1-5)"
         else
             print_fail "Default numbering produced unexpected filenames"
             function_failed=1
@@ -431,9 +467,30 @@ test_numbering_and_padding() {
         function_failed=1
     fi
     
+    # Test 1b: Auto-padding with >=10 files
+    cleanup_test_files
+    for i in {1..10}; do
+        create_test_file "$CURRENT_DIR/file$i.png" || return 1
+    done
+    
+    print_detail "Testing: Automatic 2-digit padding for 10 files"
+    
+    safe_pushd "$CURRENT_DIR" || return 1
+    output=$("$SCRIPT" -e png 2>&1)
+    exit_code=$?
+    safe_popd
+    
+    if [ $exit_code -eq 0 ] && \
+       verify_file_exists "$CURRENT_DIR/01.png" && \
+       verify_file_exists "$CURRENT_DIR/10.png"; then
+        print_pass "Auto-padding for 10 files correct (01-10)"
+    else
+        print_fail "Auto-padding for 10 files failed"
+        function_failed=1
+    fi
+    
     # Test 2: Custom start number
     cleanup_test_files
-    rm -f "$CURRENT_DIR"/*.png 2>/dev/null
     for i in {1..5}; do
         create_test_file "$CURRENT_DIR/file$i.png" || return 1
     done
@@ -463,7 +520,6 @@ test_numbering_and_padding() {
     
     # Test 3: Custom padding
     cleanup_test_files
-    rm -f "$CURRENT_DIR"/*.png 2>/dev/null
     for i in {1..5}; do
         create_test_file "$CURRENT_DIR/file$i.png" || return 1
     done
@@ -476,12 +532,12 @@ test_numbering_and_padding() {
     safe_popd
     
     if [ $exit_code -eq 0 ]; then
-        if verify_file_exists "$CURRENT_DIR/000.png" && \
-           verify_file_exists "$CURRENT_DIR/001.png" && \
+        if verify_file_exists "$CURRENT_DIR/001.png" && \
            verify_file_exists "$CURRENT_DIR/002.png" && \
            verify_file_exists "$CURRENT_DIR/003.png" && \
-           verify_file_exists "$CURRENT_DIR/004.png"; then
-            print_pass "Custom padding correct (000-004)"
+           verify_file_exists "$CURRENT_DIR/004.png" && \
+           verify_file_exists "$CURRENT_DIR/005.png"; then
+            print_pass "Custom padding correct (001-005)"
         else
             print_fail "Custom padding produced unexpected filenames"
             function_failed=1
@@ -509,7 +565,6 @@ test_prefix_postfix() {
     
     # Test 1: Prefix only
     cleanup_test_files
-    rm -f "$CURRENT_DIR"/*.png 2>/dev/null
     for i in {1..3}; do
         create_test_file "$CURRENT_DIR/file$i.png" || return 1
     done
@@ -522,9 +577,9 @@ test_prefix_postfix() {
     safe_popd
     
     if [ $exit_code -eq 0 ]; then
-        if verify_file_exists "$CURRENT_DIR/img_00.png" && \
-           verify_file_exists "$CURRENT_DIR/img_01.png" && \
-           verify_file_exists "$CURRENT_DIR/img_02.png"; then
+        if verify_file_exists "$CURRENT_DIR/img_1.png" && \
+           verify_file_exists "$CURRENT_DIR/img_2.png" && \
+           verify_file_exists "$CURRENT_DIR/img_3.png"; then
             print_pass "Prefix correctly applied"
         else
             print_fail "Prefix produced unexpected filenames"
@@ -537,7 +592,6 @@ test_prefix_postfix() {
     
     # Test 2: Postfix only
     cleanup_test_files
-    rm -f "$CURRENT_DIR"/*.png 2>/dev/null
     for i in {1..3}; do
         create_test_file "$CURRENT_DIR/file$i.png" || return 1
     done
@@ -550,9 +604,9 @@ test_prefix_postfix() {
     safe_popd
     
     if [ $exit_code -eq 0 ]; then
-        if verify_file_exists "$CURRENT_DIR/00_final.png" && \
-           verify_file_exists "$CURRENT_DIR/01_final.png" && \
-           verify_file_exists "$CURRENT_DIR/02_final.png"; then
+        if verify_file_exists "$CURRENT_DIR/1_final.png" && \
+           verify_file_exists "$CURRENT_DIR/2_final.png" && \
+           verify_file_exists "$CURRENT_DIR/3_final.png"; then
             print_pass "Postfix correctly applied"
         else
             print_fail "Postfix produced unexpected filenames"
@@ -565,7 +619,6 @@ test_prefix_postfix() {
     
     # Test 3: Both prefix and postfix
     cleanup_test_files
-    rm -f "$CURRENT_DIR"/*.png 2>/dev/null
     for i in {1..3}; do
         create_test_file "$CURRENT_DIR/file$i.png" || return 1
     done
@@ -578,9 +631,9 @@ test_prefix_postfix() {
     safe_popd
     
     if [ $exit_code -eq 0 ]; then
-        if verify_file_exists "$CURRENT_DIR/img_00_final.png" && \
-           verify_file_exists "$CURRENT_DIR/img_01_final.png" && \
-           verify_file_exists "$CURRENT_DIR/img_02_final.png"; then
+        if verify_file_exists "$CURRENT_DIR/img_1_final.png" && \
+           verify_file_exists "$CURRENT_DIR/img_2_final.png" && \
+           verify_file_exists "$CURRENT_DIR/img_3_final.png"; then
             print_pass "Both prefix and postfix correctly applied"
         else
             print_fail "Prefix+postfix produced unexpected filenames"
@@ -607,12 +660,8 @@ test_recursion() {
     
     local function_failed=0
     
-    # Setup recursive test
+	# Setup recursive test
     cleanup_test_files
-    rm -f "$CURRENT_DIR"/*.png 2>/dev/null
-    rm -f "$SUBDIR1"/*.png 2>/dev/null
-    rm -f "$SUBDIR2"/*.png 2>/dev/null
-    
     create_test_file "$CURRENT_DIR/root1.png" || return 1
     create_test_file "$CURRENT_DIR/root2.png" || return 1
     create_test_file "$SUBDIR1/sub1a.png" || return 1
@@ -631,18 +680,15 @@ test_recursion() {
         local sub1_ok=false
         local sub2_ok=false
         
-        # Check root directory
-        if verify_file_exists "$CURRENT_DIR/00.png" && verify_file_exists "$CURRENT_DIR/01.png"; then
+        if verify_file_exists "$CURRENT_DIR/1.png" && verify_file_exists "$CURRENT_DIR/2.png"; then
             root_ok=true
         fi
         
-        # Check subdir1
-        if verify_file_exists "$SUBDIR1/00.png" && verify_file_exists "$SUBDIR1/01.png"; then
+        if verify_file_exists "$SUBDIR1/1.png" && verify_file_exists "$SUBDIR1/2.png"; then
             sub1_ok=true
         fi
         
-        # Check subdir2
-        if verify_file_exists "$SUBDIR2/00.png"; then
+        if verify_file_exists "$SUBDIR2/1.png"; then
             sub2_ok=true
         fi
         
@@ -678,7 +724,6 @@ test_edge_cases() {
     
     # Test 1: No matching files
     cleanup_test_files
-    rm -f "$CURRENT_DIR"/*.png 2>/dev/null
     
     print_detail "Testing: No matching files"
     
@@ -694,10 +739,9 @@ test_edge_cases() {
         function_failed=1
     fi
     
-    # Test 2: Special characters in filenames
+	# Test 2: Special characters in filenames
     cleanup_test_files
-    rm -f "$CURRENT_DIR"/*.png 2>/dev/null
-    create_test_file "$CURRENT_DIR/special\!.png" || return 1
+    create_test_file "$CURRENT_DIR/special_!.png" || return 1
     create_test_file "$CURRENT_DIR/file with spaces.png" || return 1
     
     print_detail "Testing: Special characters in filenames"
@@ -707,7 +751,7 @@ test_edge_cases() {
     exit_code=$?
     safe_popd
     
-    if [ $exit_code -eq 0 ] && verify_file_exists "$CURRENT_DIR/00.png" && verify_file_exists "$CURRENT_DIR/01.png"; then
+    if [ $exit_code -eq 0 ] && verify_file_exists "$CURRENT_DIR/1.png" && verify_file_exists "$CURRENT_DIR/2.png"; then
         print_pass "Special characters handled correctly"
     else
         print_fail "Special characters test failed (exit $exit_code)"
@@ -715,6 +759,7 @@ test_edge_cases() {
     fi
     
     # Test 3: Empty directory (with -r)
+    cleanup_test_files
     print_detail "Testing: Empty directory in recursive mode"
     
     safe_pushd "$CURRENT_DIR" || return 1
@@ -747,18 +792,17 @@ test_recursive_collision() {
     
     # Setup recursive collision test
     cleanup_test_files
-    rm -f "$CURRENT_DIR"/*.png 2>/dev/null
-    rm -f "$SUBDIR1"/*.png 2>/dev/null
-    
-    create_test_file "$CURRENT_DIR/001.png" || return 1
-    create_test_file "$CURRENT_DIR/file.png" || return 1
-    create_test_file "$SUBDIR1/001.png" || return 1
-    create_test_file "$SUBDIR1/file.png" || return 1
+    create_test_file "$CURRENT_DIR/002.png" || return 1
+    create_test_file "$CURRENT_DIR/a.png" || return 1
+    create_test_file "$CURRENT_DIR/b.png" || return 1
+    create_test_file "$SUBDIR1/002.png" || return 1
+    create_test_file "$SUBDIR1/a.png" || return 1
+    create_test_file "$SUBDIR1/b.png" || return 1
     
     print_detail "Testing: Collision detection in recursive mode"
     
     safe_pushd "$CURRENT_DIR" || return 1
-    local output=$("$SCRIPT" -e png -r 2>&1)
+    local output=$("$SCRIPT" -e png -d3 -s2 -r 2>&1)
     local exit_code=$?
     safe_popd
     
@@ -772,6 +816,120 @@ test_recursive_collision() {
     if [ $function_failed -eq 0 ]; then
         ((TEST_FUNCTIONS_PASSED++))
         print_pass "Recursive collision tests passed"
+        return 0
+    else
+        ((TEST_FUNCTIONS_FAILED++))
+        return 1
+    fi
+}
+
+test_flag_combinations() {
+    local test_name="Option combinations and remaining edge cases"
+    print_test "$test_name"
+    
+    local function_failed=0
+    
+    # Test 1: Full formatting combo (-s, -d, -p, -x, -n)
+    cleanup_test_files
+    printf "old" > "$CURRENT_DIR/a.png"
+    printf "new" > "$CURRENT_DIR/b.png"
+    touch -t 202401010100 "$CURRENT_DIR/a.png"
+    touch -t 202401010200 "$CURRENT_DIR/b.png"
+    
+    print_detail "Testing: Combined -n -s50 -d4 -ppre_ -x_post"
+    safe_pushd "$CURRENT_DIR" || return 1
+    local output=$("$SCRIPT" -e png -n -s50 -d4 -ppre_ -x_post 2>&1)
+    local exit_code=$?
+    safe_popd
+    
+    if [ $exit_code -eq 0 ] && \
+       [ "$(cat "$CURRENT_DIR/pre_0050_post.png" 2>/dev/null)" = "new" ] && \
+       [ "$(cat "$CURRENT_DIR/pre_0051_post.png" 2>/dev/null)" = "old" ]; then
+        print_pass "Combined formatting + newest-first succeeded"
+    else
+        print_fail "Combined formatting + newest-first failed (exit $exit_code)"
+        function_failed=1
+    fi
+    
+    # Test 2: Recursion combined with -s, -d, -p, -o
+    cleanup_test_files
+    create_test_file "$CURRENT_DIR/r1.png" || return 1
+    create_test_file "$SUBDIR1/s1.png" || return 1
+    create_test_file "$SUBDIR1/s2.png" || return 1
+    
+    print_detail "Testing: Recursion (-r) with -s10 -d3 -pitem_ -o"
+    safe_pushd "$CURRENT_DIR" || return 1
+    output=$("$SCRIPT" -e png -r -s10 -d3 -pitem_ -o 2>&1)
+    exit_code=$?
+    safe_popd
+    
+    if [ $exit_code -eq 0 ] && \
+		verify_file_exists "$CURRENT_DIR/item_010.png" && \
+		verify_file_exists "$SUBDIR1/item_010.png" && \
+		verify_file_exists "$SUBDIR1/item_011.png"; then
+		print_pass "Recursive + formatting combination succeeded"
+    else
+        print_fail "Recursive + formatting combination failed (exit $exit_code)"
+        function_failed=1
+    fi
+    
+	# Test 3: Collision triggered via -p / -x / -s target name
+    cleanup_test_files
+    create_test_file "$CURRENT_DIR/img_05_end.png" || return 1
+    create_test_file "$CURRENT_DIR/a.png" || return 1
+    create_test_file "$CURRENT_DIR/b.png" || return 1
+    
+    print_detail "Testing: Collision detection with prefix/postfix/start (-pimg_ -x_end -s5)"
+    safe_pushd "$CURRENT_DIR" || return 1
+    output=$("$SCRIPT" -e png -pimg_ -x_end -s5 2>&1)
+    exit_code=$?
+    safe_popd
+    
+    if [ $exit_code -eq 2 ] && echo "$output" | grep -q "would overwrite"; then
+        print_pass "Prefix/postfix collision caught"
+    else
+        print_fail "Prefix/postfix collision not caught (exit $exit_code)"
+        function_failed=1
+    fi
+    
+    # Test 4: Extension isolation (other file extensions untouched)
+    cleanup_test_files
+    create_test_file "$CURRENT_DIR/keep.jpg" || return 1
+    create_test_file "$CURRENT_DIR/rename.png" || return 1
+    
+    print_detail "Testing: Non-matching extensions are untouched"
+    safe_pushd "$CURRENT_DIR" || return 1
+    output=$("$SCRIPT" -e png 2>&1)
+    exit_code=$?
+    safe_popd
+    
+    if [ $exit_code -eq 0 ] && \
+       verify_file_exists "$CURRENT_DIR/keep.jpg" && \
+       verify_file_exists "$CURRENT_DIR/1.png"; then
+        print_pass "Non-matching extension untouched"
+    else
+        print_fail "Non-matching extension test failed (exit $exit_code)"
+        function_failed=1
+    fi
+    
+    # Test 5: Remaining pre-scan space errors (-d and -p)
+    print_detail "Testing: Pre-scan space detection for -d and -p"
+    local d_out=$("$SCRIPT" -e png -d 3 2>&1)
+    local d_code=$?
+    local p_out=$("$SCRIPT" -e png -p foo 2>&1)
+    local p_code=$?
+    
+    if [ $d_code -eq 1 ] && echo "$d_out" | grep -q "requires a value" && \
+       [ $p_code -eq 1 ] && echo "$p_out" | grep -q "requires a value"; then
+        print_pass "Pre-scan caught spaced -d and -p values"
+    else
+        print_fail "Pre-scan missed spaced -d ($d_code) or -p ($p_code)"
+        function_failed=1
+    fi
+    
+    if [ $function_failed -eq 0 ]; then
+        ((TEST_FUNCTIONS_PASSED++))
+        print_pass "Flag combination tests passed"
         return 0
     else
         ((TEST_FUNCTIONS_FAILED++))
@@ -810,6 +968,7 @@ main() {
     test_recursion
     test_edge_cases
     test_recursive_collision
+    test_flag_combinations
     
     # Final summary
     print_header "Test Results"
