@@ -1,5 +1,9 @@
 # DESCRIPTION
-# Makes modified copies of SVG $1, replacing the color $2 in each copy with every respective color from source palette $3, in a subfolder. I asked Mr. Spock for a way to say that succinctly, and he warned me that "respective" would not be understood by some. I don't care. Oh, he just also warned me that not everyone knows what "succinctly" means. Result files are put in a subfolder and in file named after the source file, zero-padded color number in the palette (01, 02, 03 etc.), and the source palette.
+# Creates a modified copy of source SVG ($1) for every 6-digit hex color found in a
+# palette file ($3, or a random palette from _ebPalettes if omitted), replacing
+# target hex color $2 (default: ffffff) anywhere it is found in the SVG. Output files
+# are placed in a folder named _<svg_base>__<palette_base>. SVG output files are named
+# with a zero-padded index, source SVG name, palette name, and replacement hex color.
 
 # DEPENDENCIES
 # findPalette.sh and the _ebPalettes repository configured so that palettes are findable in its PATH (see). Optionally also getRandomPaletteFileName.sh.
