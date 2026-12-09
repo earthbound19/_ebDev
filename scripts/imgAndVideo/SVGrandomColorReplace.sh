@@ -1,5 +1,5 @@
 # DESCRIPTION
-# Takes an .svg file and fills all regions of one color (default ffffff, white) with randomly generated colors (not recommended -- random colors can be garish), OR from colors randomly selected from a .hexplt color list (recommended, optional). SEE ALSO SVGrandomColorReplaceCopies.sh AND SVGsRandomColorReplace.sh.
+# Takes an .svg file and fills all regions of one color (default ffffff, white) with randomly generated colors (not recommended -- random colors can be garish), OR from colors randomly selected from a .hexplt color list (recommended, optional). SEE ALSO SVGsRandomColorReplace.sh (which calls this repeatedly) AND SVGrandomColorReplaceCopies.sh.
 
 # WARNING
 # Changes (overwrites) input svg file without warning. You may wish to only operate on a copy of the svg file, or make many copies and alter them by calling this script from another script, such as `SVGrandomColorReplaceCopies.sh`.
