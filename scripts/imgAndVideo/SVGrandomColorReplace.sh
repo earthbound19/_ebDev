@@ -90,28 +90,60 @@ rndHexColors=("${replArr[@]}")
 # Temporary pool array so we draw without repeating a color until all palette colors have been used once:
 availableHexColors=()
 
-for replaceThisHexColor in ${replaceThisHexColors[@]}
-do
-	numColorsToReplaceInFile=$(grep -i -c "$replaceThisHexColor" "$svgFileName")
-	for j in $(seq $numColorsToReplaceInFile)
-	do
-		# if the temporaroy pool array is now empty, refill it with the source palette:
-		if [ "${#availHexColors[@]}" -eq 0 ]
-		then
-			availHexColors=("${rndHexColors[@]}")
-		fi
+# Using Python, read $svgFileName once, and replace each matching 6-digit
+# hex color in the target SVG in place. Done in a single pass so newly
+# inserted colors are never re-matched (if replaced colors happen to be in
+# the source palette also). Pick colors from a shuffled copy of the source
+# palette one by one, removing them from the palette copy to avoid color
+# re-use. Once all colors in the palette copy are removed, repopulate the
+# palette copy from the source pallete, and begin picks again.
+# SKIPS XML COMMENTS AND <metadata> BLOCKS SO METADATA WITH MATCHING REPLACE
+# SRGB HEX COLOR CODES (such as comments giving source colors) ARE NOT CLOBBERED.
+python3 - "$svgFileName" "${replaceThisHexColors[*]}" "${rndHexColors[*]}" << 'EOF'
+import random
+import re
+import sys
 
-		# pick a random color from the pool:
-		maxIdx=$((${#availHexColors[@]} - 1))
-		pick=$(shuf -i 0-"$maxIdx" -n 1)
-		rndHexColor="${availHexColors[$pick]}"
-			echo Randomly picked hex color "$rndHexColor" for fill . . .
+svg_path = sys.argv[1]
+targets = {c.lower() for c in sys.argv[2].split() if c.strip()}
+palette = [c.lstrip("#") for c in sys.argv[3].split() if c.strip()]
 
-		# Remove the picked color from availHexColors and re-index cleanly:
-		unset 'availHexColors[$pick]'
-		availHexColors=("${availHexColors[@]}")
+if not targets or not palette:
+    sys.exit(0)
 
-		# Use the selected color for replace:
-		sed -i ":a;N;\$!ba;s/$replaceThisHexColor/$rndHexColor/1i" "$svgFileName"
-	done
-done
+rng = random.SystemRandom()
+pool = []
+
+def next_color():
+    global pool
+    if not pool:
+        pool = palette[:]
+        rng.shuffle(pool)
+    return pool.pop()
+
+with open(svg_path, "r", encoding="utf-8") as f:
+    content = f.read()
+
+# Keep XML comments and <metadata> blocks untouched; match 6-digit hex codes
+# (with optional leading # to match both #ffffff and ffffff in attributes/styles)
+pattern = re.compile(
+    r"(<!--[\s\S]*?-->|<metadata\b[\s\S]*?</metadata>)|(?<![0-9a-fA-F#])(#?)([0-9a-fA-F]{6})(?![0-9a-fA-F])",
+    re.IGNORECASE,
+)
+
+def repl(match):
+    if match.group(1) is not None:
+        return match.group(1)
+    prefix = match.group(2)
+    token = match.group(3)
+    if token.lower() in targets:
+        chosen = next_color()
+        print(f"Replaced {prefix}{token} -> {prefix}{chosen}")
+        return f"{prefix}{chosen}"
+    return match.group(0)
+
+updated = pattern.sub(repl, content)
+
+with open(svg_path, "w", encoding="utf-8") as f:
+    f.write(updated)
+EOF
