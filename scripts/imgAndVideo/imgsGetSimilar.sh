@@ -6,81 +6,76 @@
 # `printAllIMGfileNames.sh`, GraphicsMagick, image files in a directory to work on, and bash / GNU utilities (including GNU xargs with -0/-r, GNU sort with --parallel/-S, awk, cut, and getopt)
 
 # USAGE
-# Run with these parameters:
-# - -f, --format FORMAT   OPTIONAL. File format (e.g. 'png') to run comparisons for. To compare ALL files in current directory, omit this switch. It will throw errors for any files which are not valid images.
-# - -m, --multiprocess-percent-cores FLOAT
-#                         OPTIONAL. Fraction of available CPU cores to use for parallel work.
-#                         Default: 0.6. Job count is floor(nproc × fraction), min 1.
-#                         Pass -m0 for sequential.
-# - -h, --help            Show this help.
-# Environment overrides:
-# - SCALED_SUBDIR   Directory for downscaled comparison proxies (default:
-#                   _imgsGetSimilarDownscales). Point at tmpfs (e.g.
-#                   SCALED_SUBDIR=/dev/shm/imgsGetSimilarDownscales) to speed up
-#                   re-runs, since each downscale is read N-1 times during
-#                   comparison. The streaming results file ($COLS_FILE, the resume
-#                   state) is NOT redirected by this variable; it stays in the
-#                   current directory so an interrupted run can resume after reboot.
-# For example, to compare all png format images in the current directory, run:
-#    imgsGetSimilar.sh -f png
-# To compare all (supported) image formats in the current directory, run:
-#    imgsGetSimilar.sh
-# NOTES
-# - This never compares the same image pair more than once.
-# - See re_sort_imgsMostSimilar.sh to sort the result other ways.
-# - See the echo statement at the end of the script for notes on scripts that can do things with the result lists.
-# - In the result list, similarity, or rather difference comparison, is a decimal between 0 and 1. Difference is defined as nearer to 1; a difference threshold of 1 means the images are completely different (an RGB color space definition of "opposite," I think), and 0 means the images are identical.
-# Some potential uses:
-# - use file list with ffmpeg to create an animation jumping from one image to the next most similar, through the list.
-# - render abstract art collections in animation by sort of most similar groups
-# - order randomly color-filled (or palette random filled) renders from e.g. colored svg images by similarity
-# - jumble up movie frames from a film scene excerpt in a perhaps wrong but similar frame order
-# - downscaled images stored in _imgsGetSimilarDownscales/ subfolder (override via $SCALED_SUBDIR)
-# - resume capability derives its state directly from the streaming results file (comparisons__superShrunkRc6d__cols.txt): each completed pair appears there as a "metric|i|j" line, and on resume any pair whose "i|j" tail already appears in that file is filtered out via a single awk pass. No separate state file is written.
-
-
-# CODE
 PROGNAME=$(basename "$0")
 
 print_help() {
 	cat <<EOF
 $PROGNAME - Produce list of images in current directory arranged by next most similar
 
-Usage: $PROGNAME [-f FORMAT] [-m FLOAT]
+Usage: $PROGNAME [-f FORMAT] [-m FLOAT] [-t PATH]
 
 Optional:
   -f, --format FORMAT           File extension to compare (e.g. 'png', no dot).
                                 Omit to compare ALL supported image formats in
                                 the current directory (uses printAllIMGfileNames.sh).
+                                Note: throws errors for any files that are not
+                                valid images.
   -m, --multiprocess-percent-cores FLOAT
                                 Fraction of available CPU cores for parallel work
                                 (default: 0.6). Job count is floor(nproc × fraction),
                                 min 1. Pass -m0 for sequential.
+  -t, --temp-folder PATH        Directory for downscaled comparison proxies
+                                (default: _imgsGetSimilarDownscales). Point at a
+                                RAM drive or tmpfs to speed up re-runs, since
+                                each downscale is read N-1 times during comparison.
+                                Note: tmpfs (/dev/shm) is not available on MSYS2
+                                (Windows); use a RAM drive like ImDisk instead.
+                                The streaming results file (resume state) is NOT
+                                redirected by this option; it stays in the current
+                                directory so an interrupted run can resume after
+                                reboot.
   -h, --help                    Show this help
 
-Environment:
-  SCALED_SUBDIR                 Directory for downscaled comparison proxies
-                                (default: _imgsGetSimilarDownscales). Point at
-                                tmpfs for faster re-runs. NOTE this is not available
-								on MSYS2 (Windows). tmpfs is memory-backed where
-								available. For Windows, use a RAMdrive like imdisk.
-								If you have an R:\ ramdrive, set, then run:
-								    SCALED_SUBDIR=R:/imgsGetSimilarDownscales
-									./imgsGetSimilar.sh -f png
-
 Examples:
-  $PROGNAME -f png              # all pngs, default 0.6 of cores
-  $PROGNAME                     # all supported formats
-  $PROGNAME -f jpg -m0.75       # 75% of cores
-  $PROGNAME -f jpg -m0          # sequential
+  $PROGNAME -f png                                # all pngs, default 0.6 of cores
+  $PROGNAME                                       # all supported formats
+  $PROGNAME -f jpg -m0.75                         # 75% of cores
+  $PROGNAME -f jpg -m0                            # sequential run (no multiprocessing)
+  $PROGNAME -f png -t R:/_imgsGetSimilarDownscales   # store proxies on R:\ RAM drive
+  $PROGNAME -f png -t /dev/shm/_imgsGetSimilarDownscales   # store proxies on tmpfs
+
+Notes:
+  - Never compares the same image pair more than once.
+  - See re_sort_imgsMostSimilar.sh to sort the result other ways.
+  - See the echo statement at the end of the script or a script run for notes on
+    scripts that can do things with the result lists.
+  - Difference comparison metric is a decimal between 0 and 1: 0 means images are
+    identical; nearer to 1 means completely different (sRGB color space opposite).
+  - Resume capability derives its state directly from the streaming results file
+    (comparisons__superShrunkRc6d__cols.txt): each completed pair appears as a
+    "metric|i|j" line, and on resume any pair whose "i|j" tail already appears in
+    that file is filtered out via a single awk pass (no separate state file).
+	KNOWN ISSUE: resume may be broken right not. If so, further testing, fix and
+	testing pending.
+
+Potential uses:
+  - Use file list with ffmpeg to create an animation jumping from one image to
+    the next most similar, through the list.
+  - Render abstract art collections in animation by sort of most similar groups.
+  - Order randomly color-filled (or palette random filled) renders from e.g.
+    colored svg images by similarity.
+  - Jumble up movie frames from a film scene excerpt in a wrong but similar
+    frame order.
 EOF
 }
 
+# CODE
 # === PARSE ARGUMENTS ===
 FORMAT=""
 PARALLEL_FRACTION="0.6"
+SCALED_SUBDIR="_imgsGetSimilarDownscales"
 
-OPTS=$(getopt -o hf:m: --long help,format:,multiprocess-percent-cores: -n "$PROGNAME" -- "$@")
+OPTS=$(getopt -o hf:m:t: --long help,format:,multiprocess-percent-cores:,temp-folder: -n "$PROGNAME" -- "$@")
 if [ $? != 0 ]; then
 	echo "Failed parsing options." >&2
 	exit 1
@@ -92,6 +87,7 @@ while true; do
 		-h|--help) print_help; exit 0 ;;
 		-f|--format) FORMAT="$2"; shift 2 ;;
 		-m|--multiprocess-percent-cores) PARALLEL_FRACTION="$2"; shift 2 ;;
+		-t|--temp-folder) SCALED_SUBDIR="${2%/}"; shift 2 ;;
 		--) shift; break ;;
 		*) echo "Internal error!" >&2; exit 1 ;;
 	esac
@@ -105,15 +101,14 @@ parallel_jobs=$(awk "BEGIN {printf \"%d\", $PARALLEL_FRACTION * $total_cores}")
 [ "$parallel_jobs" -lt 1 ] && parallel_jobs=1
 echo "Using $parallel_jobs parallel job(s) (${PARALLEL_FRACTION} of ${total_cores} cores; nproc=${total_cores})"
 
-# Downscale folder is overridable via env, e.g. SCALED_SUBDIR=/dev/shm/... to put
-# the proxies on tmpfs. Each downscale is read N-1 times during comparison, so
-# moving them off real disk removes read amplification.
-SCALED_SUBDIR="${SCALED_SUBDIR:-_imgsGetSimilarDownscales}"
+# Downscale folder defaults to _imgsGetSimilarDownscales and is overridable via -t / --temp-folder,
+# e.g. -t R:/_imgsGetSimilarDownscales or -t /dev/shm/... to put the proxies on a RAM drive or tmpfs.
+# Each downscale is read N-1 times during comparison, so moving them off real disk removes read amplification.
 # The streaming results file. Each completed comparison appends one "metric|i|j"
 # line here; on an interrupted run this file is the resume state.
 # It is renamed to imageDifferenceRankings.txt on successful completion.
 # Kept in the current directory (NOT under $SCALED_SUBDIR) so it survives a reboot
-# when $SCALED_SUBDIR points at tmpfs.
+# when $SCALED_SUBDIR points at a RAM drive or tmpfs.
 COLS_FILE="comparisons__superShrunkRc6d__cols.txt"
 
 if [ -f IMGlistByMostSimilar.txt ]; then echo "NOTE: information target file IMGlistByMostSimilar.txt already exists. To recreate it, rename or delete it and run this script again. Exit."; exit 1; fi
@@ -348,4 +343,4 @@ mv "$COLS_FILE" imageDifferenceRankings.txt
 # were all folded into the single-pass pipeline above.)
 
 echo ~-~-~-~-~-~-~-~-~-~-~-~-~-~-~-~-~-
-echo "FINIS! You may discard the downsized image comparison folder ${SCALED_SUBDIR} (default _imgsGetSimilarDownscales; use SCALED_SUBDIR=/dev/shm/... to put proxies on tmpfs). Results are in IMGlistByMostSimilar.txt and imageDifferenceRankings.txt. The former is a list sorted by nearest most similar image. The latter is a list of all image comparison values. NOTE: A value approaching (or actually at!) zero (0) in the list means the compared images are near identical or are identical. A value approaching 1 (or at 1!) means they are nearly totally different (or actually opposite!) Scripts which may process these result lists: mkNumberedCopiesFromFileList.sh, ffmpegCrossfadeIMGsToVideoFromFileList.sh, ffmpegAnimFromFileList.sh, and maybe others."
+echo "FINIS! You may discard the downsized image comparison folder ${SCALED_SUBDIR} (default _imgsGetSimilarDownscales; override via -t / --temp-folder). Results are in IMGlistByMostSimilar.txt and imageDifferenceRankings.txt. The former is a list sorted by nearest most similar image. The latter is a list of all image comparison values. NOTE: A value approaching (or actually at!) zero (0) in the list means the compared images are near identical or are identical. A value approaching 1 (or at 1!) means they are nearly totally different (or actually opposite!) Scripts which may process these result lists: mkNumberedCopiesFromFileList.sh, ffmpegCrossfadeIMGsToVideoFromFileList.sh, ffmpegAnimFromFileList.sh, and maybe others."
